@@ -46,7 +46,8 @@ when you need to compare with the original page.
 | OCR: Auto | OCR runs only on bitmap areas; the PDF text layer is used for the rest. |
 | OCR: Off | Use only the PDF text layer. Faster. Scanned pages come out empty. |
 | OCR: Full page | OCR every page and ignore the text layer. For scanned PDFs or broken text layers. |
-| Tables: Accurate / Fast | TableFormer mode. Accurate is better on complex tables. |
+| Tables: Fast | TableFormer fast mode, the default. About twice as fast as Accurate. |
+| Tables: Accurate | TableFormer accurate mode. Better on headers that span several lines or columns; worse on some row groups. See issue #2 for the comparison. |
 | Image resolution | `images_scale` for figures and page images. 2 is sharp on most screens. |
 | Keep page headers and footers | Include the furniture content layer in the HTML. |
 | Formulas to MathML | Run the code and formula model, then write formulas as MathML. Extra model download; slow on CPU. |
@@ -67,8 +68,8 @@ Set these environment variables before you start the server.
 
 One worker converts one PDF at a time; other uploads wait in a queue. The
 server keeps uploads and results in a temporary directory and deletes it when
-it stops. On a 10-core CPU, a 9-page paper with five tables takes about three
-minutes.
+it stops. On a 10-core CPU, a 9-page paper with five tables takes about 100 seconds
+with fast tables and about 190 seconds with accurate tables.
 
 ## Security
 
