@@ -232,14 +232,17 @@ def _page_scan_reason(page: pdfium.PdfPage) -> str | None:
         return None
     # A scan can carry a little real text: a Bates number, a header, a
     # watermark. Such a page is mostly image, so OCR still has to read it.
-    width, height = page.get_size()
+    # Object bounds are in the page's unrotated frame, like get_bbox() (the
+    # visible box); get_size() is rotated, so it would clip the wrong sides.
+    box_l, box_b, box_r, box_t = page.get_bbox()
     covered = 0.0
     for obj in page.get_objects(filter=[pdfium_c.FPDF_PAGEOBJ_IMAGE]):
         left, bottom, right, top = obj.get_bounds()
-        covered += max(0.0, min(right, width) - max(left, 0.0)) * max(
-            0.0, min(top, height) - max(bottom, 0.0)
+        covered += max(0.0, min(right, box_r) - max(left, box_l)) * max(
+            0.0, min(top, box_t) - max(bottom, box_b)
         )
-    cover = covered / (width * height) if width * height > 0 else 0.0
+    area = (box_r - box_l) * (box_t - box_b)
+    cover = covered / area if area > 0 else 0.0
     if cover >= SCAN_IMAGE_COVER:
         return (
             f"looks scanned: images cover {min(cover, 1.0):.0%} of it and its "
