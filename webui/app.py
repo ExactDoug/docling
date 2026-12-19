@@ -76,7 +76,15 @@ MAX_UPLOAD_MB = _env_int("DOCLING_WEBUI_MAX_MB", 200)
 MAX_PAGES = _env_int("DOCLING_WEBUI_MAX_PAGES", 500)
 KEEP_JOBS = _env_int("DOCLING_WEBUI_KEEP_JOBS", 20)
 DOCUMENT_TIMEOUT_S = _env_int("DOCLING_WEBUI_TIMEOUT_S", 1800)
-NUM_THREADS = _env_int("DOCLING_WEBUI_THREADS", max(1, (os.cpu_count() or 4) - 2))
+# Docling's PDF pipeline runs its layout, table and OCR models at the same time,
+# and each model uses `num_threads` threads. Giving each one nearly every core
+# oversubscribes the CPU: on a 10-core host, 8 threads per model made a 9-page
+# conversion 1.4-1.6x slower than 2-4 threads, with twice the system time and
+# identical output (issue #3). So the cores are split across the three models.
+_MODEL_STAGES = 3
+NUM_THREADS = _env_int(
+    "DOCLING_WEBUI_THREADS", max(1, (os.cpu_count() or 4) // _MODEL_STAGES)
+)
 CONVERTER_CACHE_SIZE = 2
 # OCR detection. Counts are non-whitespace characters in a page's text layer.
 MIN_TEXT_CHARS = 32  # fewer: the page has no text layer
@@ -562,7 +570,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     with tempfile.TemporaryDirectory(prefix="docling-webui-") as tmp:
         _store = JobStore(Path(tmp))
         _store.warm_up()
-        _log.info("job files in %s; %d CPU threads per conversion", tmp, NUM_THREADS)
+        _log.info("job files in %s; %d threads per model stage", tmp, NUM_THREADS)
         _log.info(
             "serving host names: %s",
             "any (DOCLING_WEBUI_ALLOWED_HOSTS has *)"

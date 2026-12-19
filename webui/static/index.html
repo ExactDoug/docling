@@ -361,7 +361,7 @@ async function checkHealth() {
     const h = await (await fetch("/api/health")).json();
     limits = h; ready = h.ready;
     if (h.warmup_error) { pill.className = "pill err"; pill.textContent = "Model load failed: " + h.warmup_error; }
-    else if (h.ready) { pill.className = "pill ok"; pill.textContent = `Ready · ${h.threads} CPU threads · up to ${h.max_pages} pages`; }
+    else if (h.ready) { pill.className = "pill ok"; pill.textContent = `Ready · ${h.threads} threads per model · up to ${h.max_pages} pages`; }
     else { pill.className = "pill"; pill.textContent = "Loading models (first run downloads them)…"; }
   } catch (_) {
     pill.className = "pill err"; pill.textContent = "Server unreachable";

@@ -63,14 +63,14 @@ Set these environment variables before you start the server.
 | `DOCLING_WEBUI_MAX_MB` | 200 | Largest upload in MB. |
 | `DOCLING_WEBUI_MAX_PAGES` | 500 | Largest page count. |
 | `DOCLING_WEBUI_TIMEOUT_S` | 1800 | Docling `document_timeout` per document. |
-| `DOCLING_WEBUI_THREADS` | CPU count − 2 | Torch threads per conversion. |
+| `DOCLING_WEBUI_THREADS` | CPU count ÷ 3 | Threads for each model stage. The layout, table and OCR models run at the same time, so each gets a third of the cores. More is slower: 8 threads per stage on 10 cores was 1.4–1.6× slower than 2–4 (issue #3). |
 | `DOCLING_WEBUI_KEEP_JOBS` | 20 | Finished jobs kept for download. |
 | `DOCLING_WEBUI_ALLOWED_HOSTS` | (none) | More host names to serve, comma-separated, besides `127.0.0.1`, `localhost` and `::1`. `*` serves any name. |
 
 One worker converts one PDF at a time; other uploads wait in a queue. The
 server keeps uploads and results in a temporary directory and deletes it when
-it stops. On a 10-core CPU, a 9-page paper with five tables takes about 100 seconds
-with fast tables and about 190 seconds with accurate tables.
+it stops. On a 10-core CPU with the defaults, a 9-page paper with five tables
+takes about 60 seconds (about 7 seconds a page).
 
 ## Security
 
