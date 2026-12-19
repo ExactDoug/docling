@@ -2,7 +2,8 @@
 
 Image bounds from pdfium are in the page's unrotated frame, so coverage has
 to be measured against the visible page box in that same frame, not against
-``get_size()``, which is rotated.
+``get_size()``, which is rotated. An image inside a Form XObject reports its
+bounds in the form's space, so the enclosing forms' matrices apply too.
 """
 
 import ctypes
@@ -16,6 +17,33 @@ import pytest
 # 42 non-whitespace characters: more than MIN_TEXT_CHARS, fewer than
 # SPARSE_TEXT_CHARS, like a Bates number plus a header line.
 STAMP = "ACME-000123 CONFIDENTIAL produced 2026-12-19 page 1"
+
+
+def _add_image(
+    pdf: pdfium.PdfDocument,
+    page: pdfium.PdfPage,
+    rect: tuple[float, float, float, float],
+) -> None:
+    bitmap = pdfium.PdfBitmap.new_native(8, 8, pdfium_c.FPDFBitmap_BGRA)
+    bitmap.fill_rect((128, 128, 128, 255), 0, 0, 8, 8)
+    img = pdfium.PdfImage.new(pdf)
+    img.set_bitmap(bitmap)
+    x0, y0, x1, y1 = rect
+    img.set_matrix(pdfium.PdfMatrix().scale(x1 - x0, y1 - y0).translate(x0, y0))
+    page.insert_obj(img)
+
+
+def _add_stamp(
+    pdf: pdfium.PdfDocument, page: pdfium.PdfPage, x: float, y: float
+) -> None:
+    font = pdfium_c.FPDFText_LoadStandardFont(pdf, b"Helvetica")
+    text = pdfium_c.FPDFPageObj_CreateTextObj(pdf, font, 10.0)
+    wide = ctypes.create_string_buffer((STAMP + "\0").encode("utf-16-le"))
+    pdfium_c.FPDFText_SetText(
+        text, ctypes.cast(wide, ctypes.POINTER(pdfium_c.FPDF_WCHAR))
+    )
+    pdfium_c.FPDFPageObj_Transform(text, 1, 0, 0, 1, x, y)
+    pdfium_c.FPDFPage_InsertObject(page, text)
 
 
 def _make_pdf(
@@ -32,29 +60,40 @@ def _make_pdf(
     page.set_mediabox(*media)
     if crop is not None:
         page.set_cropbox(*crop)
-
-    bitmap = pdfium.PdfBitmap.new_native(8, 8, pdfium_c.FPDFBitmap_BGRA)
-    bitmap.fill_rect((128, 128, 128, 255), 0, 0, 8, 8)
-    img = pdfium.PdfImage.new(pdf)
-    img.set_bitmap(bitmap)
-    x0, y0, x1, y1 = image
-    img.set_matrix(pdfium.PdfMatrix().scale(x1 - x0, y1 - y0).translate(x0, y0))
-    page.insert_obj(img)
-
-    font = pdfium_c.FPDFText_LoadStandardFont(pdf, b"Helvetica")
-    text = pdfium_c.FPDFPageObj_CreateTextObj(pdf, font, 10.0)
-    wide = ctypes.create_string_buffer((STAMP + "\0").encode("utf-16-le"))
-    pdfium_c.FPDFText_SetText(
-        text, ctypes.cast(wide, ctypes.POINTER(pdfium_c.FPDF_WCHAR))
-    )
-    pdfium_c.FPDFPageObj_Transform(text, 1, 0, 0, 1, x0 + 20, y0 + 20)
-    pdfium_c.FPDFPage_InsertObject(page, text)
-
+    _add_image(pdf, page, image)
+    _add_stamp(pdf, page, image[0] + 20, image[1] + 20)
     page.set_rotation(rotation)
     page.gen_content()
     pdf.save(path)
-    page.close()
-    pdf.close()
+    return path
+
+
+def _make_form_pdf(path: Path, scales: list[float]) -> Path:
+    """A 600 x 800 page whose scan is drawn through nested Form XObjects.
+
+    The scan starts as a small page that the image fills. Each scale wraps the
+    page so far in a Form XObject, scaled by that factor, on a new page.
+    """
+    width = 600.0
+    for factor in scales:
+        width /= factor
+    height = width * 800 / 600
+    src = pdfium.PdfDocument.new()
+    page = src.new_page(width, height)
+    _add_image(src, page, (0, 0, width, height))
+    page.gen_content()
+    for factor in scales:
+        width, height = width * factor, height * factor
+        dest = pdfium.PdfDocument.new()
+        page = dest.new_page(width, height)
+        form = src.page_as_xobject(0, dest).as_pageobject()
+        form.set_matrix(pdfium.PdfMatrix().scale(factor, factor))
+        page.insert_obj(form)
+        page.gen_content()
+        src = dest
+    _add_stamp(src, page, 20, 20)
+    page.gen_content()
+    src.save(path)
     return path
 
 
@@ -89,3 +128,13 @@ def test_half_page_image_keeps_ocr_off(tmp_path: Path, rotation: int) -> None:
     pdf = _make_pdf(tmp_path / "doc.pdf", image=(0, 0, 600, 400), rotation=rotation)
     mode, reason = webui._detect_ocr(pdf)
     assert mode is webui.OcrMode.OFF, reason
+
+
+@pytest.mark.parametrize("scales", [[10], [5, 2]], ids=["one form", "nested forms"])
+def test_stamped_scan_inside_form_xobjects_gets_ocr(
+    tmp_path: Path, scales: list[float]
+) -> None:
+    pdf = _make_form_pdf(tmp_path / "scan.pdf", scales)
+    mode, reason = webui._detect_ocr(pdf)
+    assert mode is webui.OcrMode.AUTO, reason
+    assert "images cover 100%" in reason

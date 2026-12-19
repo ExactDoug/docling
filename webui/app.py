@@ -238,6 +238,14 @@ def _page_scan_reason(page: pdfium.PdfPage) -> str | None:
     covered = 0.0
     for obj in page.get_objects(filter=[pdfium_c.FPDF_PAGEOBJ_IMAGE]):
         left, bottom, right, top = obj.get_bounds()
+        # Inside a Form XObject the bounds are in the form's space: map them
+        # through each enclosing form's matrix to reach the page.
+        form = obj.container
+        while form is not None:
+            left, bottom, right, top = form.get_matrix().on_rect(
+                left, bottom, right, top
+            )
+            form = form.container
         covered += max(0.0, min(right, box_r) - max(left, box_l)) * max(
             0.0, min(top, box_t) - max(bottom, box_b)
         )
