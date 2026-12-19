@@ -10,8 +10,13 @@ the HTML result and offers it for download, together with the lossless
 ```bash
 webui/run.sh                  # http://127.0.0.1:8766
 webui/run.sh --port 9000      # another port
-webui/run.sh --host 0.0.0.0   # reachable from the LAN (no authentication!)
+DOCLING_WEBUI_ALLOWED_HOSTS=mybox.lan,192.168.1.5 \
+  webui/run.sh --host 0.0.0.0 # reachable from the LAN (no authentication!)
 ```
+
+From another machine, open the page by a name or address listed in
+`DOCLING_WEBUI_ALLOWED_HOSTS` (see [Security](#security)). A specific address
+given with `--host` is added to the list for you.
 
 The first run creates `webui/.venv` (about 1.6 GB). It installs this
 repository's `docling` as an editable package, so local changes to `docling/`
@@ -58,6 +63,7 @@ Set these environment variables before you start the server.
 | `DOCLING_WEBUI_TIMEOUT_S` | 1800 | Docling `document_timeout` per document. |
 | `DOCLING_WEBUI_THREADS` | CPU count − 2 | Torch threads per conversion. |
 | `DOCLING_WEBUI_KEEP_JOBS` | 20 | Finished jobs kept for download. |
+| `DOCLING_WEBUI_ALLOWED_HOSTS` | (none) | More host names to serve, comma-separated, besides `127.0.0.1`, `localhost` and `::1`. `*` serves any name. |
 
 One worker converts one PDF at a time; other uploads wait in a queue. The
 server keeps uploads and results in a temporary directory and deletes it when
@@ -67,7 +73,28 @@ minutes.
 ## Security
 
 - The server binds to `127.0.0.1` by default and has no authentication.
+- Binding to `127.0.0.1` does not keep out the browser on the same machine, so
+  the server also refuses what another web site can make that browser send:
+  - Requests whose `Host` header is not `127.0.0.1`, `localhost`, `::1` or a
+    name in `DOCLING_WEBUI_ALLOWED_HOSTS` get a 400. This stops DNS rebinding,
+    where a page points its own domain name at your machine to read the
+    results.
+  - Uploads whose `Origin` or `Sec-Fetch-Site` header shows another origin get
+    a 403. Clients that send neither header, such as `curl`, are not browsers
+    and are let through.
+
+  Behind a reverse proxy, pass the original `Host` header on to the app and
+  list the public name in `DOCLING_WEBUI_ALLOWED_HOSTS`.
 - It accepts only files that start with `%PDF-` and enforces the size and page
   limits above.
 - The result is shown in an `<iframe sandbox>` and served with a
   `Content-Security-Policy` that blocks scripts and all network loads.
+
+## Tests
+
+The tests need no models.
+
+```bash
+uv pip install --python webui/.venv pytest
+webui/.venv/bin/python -m pytest webui/tests
+```

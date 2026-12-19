@@ -32,6 +32,14 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+# The app serves only the host names it knows (see README, Security). A
+# specific name or address given with --host is one of them.
+case "$host" in
+  127.0.0.1 | localhost | ::1 | 0.0.0.0 | ::) ;;
+  *) export DOCLING_WEBUI_ALLOWED_HOSTS="${DOCLING_WEBUI_ALLOWED_HOSTS:+$DOCLING_WEBUI_ALLOWED_HOSTS,}$host" ;;
+esac
+
 cd "$here"
+# ${args[@]+...}: bash before 4.4 (macOS) treats an empty array as unset.
 exec "$venv/bin/python" -m uvicorn app:app --host "$host" --port "$port" \
-  --log-level info "${args[@]}"
+  --log-level info ${args[@]+"${args[@]}"}

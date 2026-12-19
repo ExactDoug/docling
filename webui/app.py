@@ -23,6 +23,7 @@ from contextlib import asynccontextmanager
 from enum import Enum
 from pathlib import Path
 from typing import Annotated
+from urllib.parse import urlsplit
 
 from docling_core.transforms.serializer.html import (
     HTMLDocSerializer,
@@ -33,8 +34,10 @@ from docling_core.transforms.visualizer.layout_visualizer import LayoutVisualize
 from docling_core.types.doc import ImageRefMode
 from docling_core.types.doc.document import ContentLayer, DoclingDocument
 from fastapi import FastAPI, Form, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
+from starlette.datastructures import Headers
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from docling.datamodel.accelerator_options import AcceleratorOptions
 from docling.datamodel.base_models import ConversionStatus, InputFormat
@@ -80,6 +83,94 @@ _RESULT_CSP = (
     "default-src 'none'; img-src data:; style-src 'unsafe-inline'; "
     "font-src data:; frame-ancestors 'self'"
 )
+
+
+# --- Request guard -----------------------------------------------------------
+
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+_SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+
+
+def _host_name(value: str) -> str | None:
+    """The host of a ``host[:port]`` value: lower case, IPv6 without brackets."""
+    value = value.strip()
+    if value.count(":") > 1 and not value.startswith("["):
+        value = f"[{value}]"  # a bare IPv6 address
+    try:
+        return urlsplit(f"//{value}").hostname
+    except ValueError:
+        return None
+
+
+def _allowed_hosts(extra: str) -> frozenset[str] | None:
+    """Loopback names plus a comma-separated list; None if it contains ``*``."""
+    names = set(_LOOPBACK_HOSTS)
+    for item in extra.split(","):
+        if item.strip() == "*":
+            return None
+        if name := _host_name(item):
+            names.add(name)
+    return frozenset(names)
+
+
+ALLOWED_HOSTS = _allowed_hosts(os.environ.get("DOCLING_WEBUI_ALLOWED_HOSTS", ""))
+
+
+def _refusal(method: str, headers: Headers) -> tuple[int, str] | None:
+    """Why `RequestGuard` refuses a request, or None to let it through."""
+    host = headers.get("host", "")
+    if ALLOWED_HOSTS is not None and _host_name(host) not in ALLOWED_HOSTS:
+        return 400, (
+            "Unknown host name. To serve it, add it to DOCLING_WEBUI_ALLOWED_HOSTS."
+        )
+    if method in _SAFE_METHODS:
+        return None
+    site = headers.get("sec-fetch-site")
+    if site is not None and site not in ("same-origin", "none"):
+        return 403, "Requests from other sites are refused."
+    origin = headers.get("origin")
+    if origin is not None:
+        try:
+            origin_host = urlsplit(origin).netloc.lower()
+        except ValueError:
+            origin_host = None
+        if origin_host != host.lower():
+            return 403, "Requests from other origins are refused."
+    return None
+
+
+class RequestGuard:
+    """Refuses the requests a web page on another site can make a browser send.
+
+    The app has no login, so whoever reaches it can upload and read results.
+    Binding to 127.0.0.1 keeps other machines out, but not the browser on
+    this one, which other sites can use in two ways:
+
+    - DNS rebinding: a page points its own domain name at 127.0.0.1 and then
+      reads the app's answers as if it were the same origin. Its requests
+      carry its own name in the Host header, so only the names in
+      ALLOWED_HOSTS are served.
+    - Cross-site upload: any page can post a form to the app. Browsers tell
+      where such a request comes from (Origin, Sec-Fetch-Site), so a request
+      that changes state must come from the app's own page. Clients that send
+      neither header, such as curl, are not browsers and are let through.
+    """
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http":
+            refusal = _refusal(scope["method"], Headers(scope=scope))
+            if refusal is not None:
+                status, detail = refusal
+                _log.warning(
+                    "refused %s %r: %s", scope["method"], scope["path"], detail
+                )
+                response = JSONResponse({"detail": detail}, status_code=status)
+                await response(scope, receive, send)
+                return
+        await self.app(scope, receive, send)
 
 
 # --- Options -----------------------------------------------------------------
@@ -372,6 +463,12 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         _store = JobStore(Path(tmp))
         _store.warm_up()
         _log.info("job files in %s; %d CPU threads per conversion", tmp, NUM_THREADS)
+        _log.info(
+            "serving host names: %s",
+            "any (DOCLING_WEBUI_ALLOWED_HOSTS has *)"
+            if ALLOWED_HOSTS is None
+            else ", ".join(sorted(ALLOWED_HOSTS)),
+        )
         try:
             yield
         finally:
@@ -380,6 +477,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
 
 
 app = FastAPI(title="Docling PDF to HTML", lifespan=lifespan)
+app.add_middleware(RequestGuard)
 
 
 @app.get("/")
