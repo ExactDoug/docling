@@ -43,7 +43,8 @@ when you need to compare with the original page.
 
 | Option | Effect |
 |---|---|
-| OCR: Auto | OCR runs only on bitmap areas; the PDF text layer is used for the rest. |
+| OCR: Detect | The default. Before conversion the server counts the characters in each page's text layer (pypdfium2, well under a second). If every page has at least 32, OCR is off; otherwise it runs on bitmap areas. The job shows which mode it chose and why. Trade-off: in a born-digital PDF, text inside embedded raster images (screenshots, scanned figures) is not read. Pick "Bitmap areas" for those. |
+| OCR: Bitmap areas of every page | Docling's auto OCR: OCR runs on bitmap areas and the text layer is used for the rest. On born-digital PDFs it also OCRs regions that touch vector shapes such as table borders, which is slow (upstream issue `docling-project/docling#4489`). |
 | OCR: Off | Use only the PDF text layer. Faster. Scanned pages come out empty. |
 | OCR: Full page | OCR every page and ignore the text layer. For scanned PDFs or broken text layers. |
 | Tables: Fast | TableFormer fast mode, the default. About twice as fast as Accurate. |

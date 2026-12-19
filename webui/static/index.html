@@ -155,7 +155,8 @@
       <legend>Recognition</legend>
       <label class="row">OCR
         <select name="ocr" form="form">
-          <option value="auto">Auto (scanned areas only)</option>
+          <option value="detect">Detect (only PDFs without text)</option>
+          <option value="auto">Bitmap areas of every page</option>
           <option value="off">Off (use the PDF text layer)</option>
           <option value="full_page">Full page (scanned PDFs)</option>
         </select>
@@ -284,6 +285,12 @@ function jobStatusText(j) {
   return "Failed";
 }
 
+const OCR_LABELS = { off: "off", auto: "on bitmap areas", full_page: "full page" };
+function ocrText(j) {
+  const label = "OCR " + (OCR_LABELS[j.ocr_used] || j.ocr_used);
+  return j.ocr_reason ? `${label}: ${j.ocr_reason}` : label;
+}
+
 function renderJobs() {
   const box = $("jobs");
   box.replaceChildren();
@@ -299,6 +306,7 @@ function renderJobs() {
       else bar.classList.add("indet");
       bar.append(fill); card.append(bar);
     }
+    if (j.ocr_used) card.append(el("div", "meta", ocrText(j)));
     if (j.state === "failed" && j.error) card.append(el("div", "meta state-failed", j.error));
     const pick = () => { selectedId = j.id; renderJobs(); renderViewer(); };
     card.addEventListener("click", pick);
@@ -318,6 +326,7 @@ function renderViewer() {
   }
   bar.append(el("span", "title", j.filename));
   bar.append(el("span", "meta", jobStatusText(j)));
+  if (j.ocr_used) bar.append(el("span", "meta", ocrText(j)));
   if (j.warnings && j.warnings.length) bar.append(el("span", "warn", `${j.warnings.length} warning(s): ${j.warnings.join("; ")}`));
   if (j.state === "done") {
     const acts = el("span", "actions");
