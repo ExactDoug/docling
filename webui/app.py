@@ -25,6 +25,8 @@ from pathlib import Path
 from typing import Annotated
 from urllib.parse import urlsplit
 
+import pypdfium2 as pdfium
+import pypdfium2.raw as pdfium_c
 from docling_core.transforms.serializer.html import (
     HTMLDocSerializer,
     HTMLOutputStyle,
@@ -54,6 +56,7 @@ from docling.datamodel.progress import (
     PhaseStartedProgress,
 )
 from docling.document_converter import DocumentConverter, PdfFormatOption
+from docling.utils.locks import pypdfium2_lock
 
 logging.basicConfig(
     level=logging.WARNING, format="%(levelname)s: %(name)s: %(message)s"
@@ -75,6 +78,10 @@ KEEP_JOBS = _env_int("DOCLING_WEBUI_KEEP_JOBS", 20)
 DOCUMENT_TIMEOUT_S = _env_int("DOCLING_WEBUI_TIMEOUT_S", 1800)
 NUM_THREADS = _env_int("DOCLING_WEBUI_THREADS", max(1, (os.cpu_count() or 4) - 2))
 CONVERTER_CACHE_SIZE = 2
+# OCR detection. Counts are non-whitespace characters in a page's text layer.
+MIN_TEXT_CHARS = 32  # fewer: the page has no text layer
+SPARSE_TEXT_CHARS = 300  # fewer, and mostly image: a scan with stamped text
+SCAN_IMAGE_COVER = 0.8  # share of the page that images cover on a scan
 
 # Every served result is a self-contained file: inline styles, data: images.
 # This policy blocks scripts and every network load, as a second barrier
@@ -182,6 +189,7 @@ class OutputStyle(str, Enum):
 
 
 class OcrMode(str, Enum):
+    DETECT = "detect"  # OFF if every page has a text layer, else AUTO
     AUTO = "auto"  # OCR only bitmap areas of the page
     OFF = "off"  # trust the PDF text layer
     FULL_PAGE = "full_page"  # OCR every page, ignore the text layer
@@ -192,7 +200,7 @@ class ConvertOptions(BaseModel, frozen=True):
 
     output_style: OutputStyle = OutputStyle.SINGLE_COLUMN
     show_layout: bool = False
-    ocr: OcrMode = OcrMode.AUTO
+    ocr: OcrMode = OcrMode.DETECT
     table_mode: TableFormerMode = TableFormerMode.FAST
     images_scale: Annotated[float, Field(ge=1.0, le=4.0)] = 2.0
     formula_enrichment: bool = False
@@ -211,7 +219,85 @@ class ConvertOptions(BaseModel, frozen=True):
         )
 
 
+def _page_scan_reason(page: pdfium.PdfPage) -> str | None:
+    """Say why a page needs OCR, or return None when its text layer suffices."""
+    textpage = page.get_textpage()
+    try:
+        chars = sum(1 for c in textpage.get_text_range() if not c.isspace())
+    finally:
+        textpage.close()
+    if chars < MIN_TEXT_CHARS:
+        return "has no text layer"
+    if chars >= SPARSE_TEXT_CHARS:
+        return None
+    # A scan can carry a little real text: a Bates number, a header, a
+    # watermark. Such a page is mostly image, so OCR still has to read it.
+    # Object bounds are in the page's unrotated frame, like get_bbox() (the
+    # visible box); get_size() is rotated, so it would clip the wrong sides.
+    box_l, box_b, box_r, box_t = page.get_bbox()
+    covered = 0.0
+    for obj in page.get_objects(filter=[pdfium_c.FPDF_PAGEOBJ_IMAGE]):
+        left, bottom, right, top = obj.get_bounds()
+        # Inside a Form XObject the bounds are in the form's space: map them
+        # through each enclosing form's matrix to reach the page.
+        form = obj.container
+        while form is not None:
+            left, bottom, right, top = form.get_matrix().on_rect(
+                left, bottom, right, top
+            )
+            form = form.container
+        covered += max(0.0, min(right, box_r) - max(left, box_l)) * max(
+            0.0, min(top, box_t) - max(bottom, box_b)
+        )
+    area = (box_r - box_l) * (box_t - box_b)
+    cover = covered / area if area > 0 else 0.0
+    if cover >= SCAN_IMAGE_COVER:
+        return (
+            f"looks scanned: images cover {min(cover, 1.0):.0%} of it and its "
+            f"text layer has only {chars} characters"
+        )
+    return None
+
+
+def _detect_ocr(pdf_path: Path) -> tuple[OcrMode, str]:
+    """Choose OFF when every page has a usable text layer, else AUTO.
+
+    Docling's auto OCR also runs on born-digital pages: it OCRs every region
+    that touches a vector shape, such as a table border (upstream issue
+    docling-project/docling#4489). Skipping OCR when the text layer is complete
+    avoids that cost. A wrong OFF loses text, a wrong AUTO only costs time, so
+    every doubt resolves to AUTO. The check stops at the first page that needs
+    OCR.
+    """
+    try:
+        with pypdfium2_lock:
+            pdf = pdfium.PdfDocument(pdf_path)
+            try:
+                n_pages = len(pdf)
+                if n_pages == 0:
+                    return OcrMode.AUTO, "the PDF has no pages"
+                if n_pages > MAX_PAGES:
+                    # Docling rejects the file with the page-limit message.
+                    return OcrMode.AUTO, "page count is over the limit"
+                for index in range(n_pages):
+                    page = pdf[index]
+                    try:
+                        reason = _page_scan_reason(page)
+                    finally:
+                        page.close()
+                    if reason is not None:
+                        return OcrMode.AUTO, f"page {index + 1} {reason}"
+            finally:
+                pdf.close()
+    except Exception as exc:  # a pre-check must never fail the job
+        _log.warning("text layer check failed for %s", pdf_path, exc_info=True)
+        return OcrMode.AUTO, f"text layer check failed: {exc}"
+    return OcrMode.OFF, f"all {n_pages} pages have a text layer"
+
+
 def _build_converter(opts: ConvertOptions) -> DocumentConverter:
+    if opts.ocr is OcrMode.DETECT:
+        raise ValueError("Resolve OcrMode.DETECT before building a converter.")
     pipeline = PdfPipelineOptions(
         do_ocr=opts.ocr is not OcrMode.OFF,
         ocr_options=OcrAutoOptions(
@@ -288,6 +374,8 @@ class JobView(BaseModel):
     warnings: list[str] = Field(default_factory=list)
     error: str | None = None
     html_bytes: int | None = None
+    ocr_used: OcrMode | None = None
+    ocr_reason: str | None = None
 
 
 class Job:
@@ -356,7 +444,10 @@ class JobStore:
 
         def _run() -> None:
             try:
-                self._converter(ConvertOptions()).initialize_pipeline(InputFormat.PDF)
+                # Born-digital PDFs are the common case; the OCR pipeline is
+                # built when the first scanned PDF arrives.
+                opts = ConvertOptions(ocr=OcrMode.OFF)
+                self._converter(opts).initialize_pipeline(InputFormat.PDF)
             except Exception as exc:  # report it in the UI, keep serving
                 _log.exception("warm-up failed")
                 self.warmup_error = f"{type(exc).__name__}: {exc}"
@@ -408,7 +499,16 @@ class JobStore:
         view.queue_position = None
         view.started_at = time.time()
         try:
-            conv = self._converter(view.options)
+            opts = view.options
+            if opts.ocr is OcrMode.DETECT:
+                view.phase = "text layer check"
+                started = time.perf_counter()
+                resolved, reason = _detect_ocr(job.pdf_path)
+                took_ms = (time.perf_counter() - started) * 1000
+                view.ocr_reason = f"{reason} ({took_ms:.0f} ms check)"
+                opts = opts.model_copy(update={"ocr": resolved})
+            view.ocr_used = opts.ocr
+            conv = self._converter(opts)
             result = conv.convert(
                 job.pdf_path,
                 raises_on_error=False,
@@ -428,7 +528,7 @@ class JobStore:
             view.phase = "export"
             doc = result.document
             doc.name = Path(view.filename).stem
-            job.html_path.write_text(_render_html(doc, view.options), encoding="utf-8")
+            job.html_path.write_text(_render_html(doc, opts), encoding="utf-8")
             doc.save_as_json(job.json_path, image_mode=ImageRefMode.EMBEDDED)
             view.html_bytes = job.html_path.stat().st_size
             view.state = JobState.DONE
@@ -503,7 +603,7 @@ async def create_job(
     file: UploadFile,
     output_style: Annotated[OutputStyle, Form()] = OutputStyle.SINGLE_COLUMN,
     show_layout: Annotated[bool, Form()] = False,
-    ocr: Annotated[OcrMode, Form()] = OcrMode.AUTO,
+    ocr: Annotated[OcrMode, Form()] = OcrMode.DETECT,
     table_mode: Annotated[TableFormerMode, Form()] = TableFormerMode.FAST,
     images_scale: Annotated[float, Form(ge=1.0, le=4.0)] = 2.0,
     formula_enrichment: Annotated[bool, Form()] = False,
