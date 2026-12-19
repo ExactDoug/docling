@@ -193,7 +193,7 @@ class ConvertOptions(BaseModel, frozen=True):
     output_style: OutputStyle = OutputStyle.SINGLE_COLUMN
     show_layout: bool = False
     ocr: OcrMode = OcrMode.AUTO
-    table_mode: TableFormerMode = TableFormerMode.ACCURATE
+    table_mode: TableFormerMode = TableFormerMode.FAST
     images_scale: Annotated[float, Field(ge=1.0, le=4.0)] = 2.0
     formula_enrichment: bool = False
     code_enrichment: bool = False
@@ -504,7 +504,7 @@ async def create_job(
     output_style: Annotated[OutputStyle, Form()] = OutputStyle.SINGLE_COLUMN,
     show_layout: Annotated[bool, Form()] = False,
     ocr: Annotated[OcrMode, Form()] = OcrMode.AUTO,
-    table_mode: Annotated[TableFormerMode, Form()] = TableFormerMode.ACCURATE,
+    table_mode: Annotated[TableFormerMode, Form()] = TableFormerMode.FAST,
     images_scale: Annotated[float, Form(ge=1.0, le=4.0)] = 2.0,
     formula_enrichment: Annotated[bool, Form()] = False,
     code_enrichment: Annotated[bool, Form()] = False,
