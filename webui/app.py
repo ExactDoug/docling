@@ -26,6 +26,7 @@ from typing import Annotated
 from urllib.parse import urlsplit
 
 import pypdfium2 as pdfium
+import pypdfium2.raw as pdfium_c
 from docling_core.transforms.serializer.html import (
     HTMLDocSerializer,
     HTMLOutputStyle,
@@ -77,8 +78,10 @@ KEEP_JOBS = _env_int("DOCLING_WEBUI_KEEP_JOBS", 20)
 DOCUMENT_TIMEOUT_S = _env_int("DOCLING_WEBUI_TIMEOUT_S", 1800)
 NUM_THREADS = _env_int("DOCLING_WEBUI_THREADS", max(1, (os.cpu_count() or 4) - 2))
 CONVERTER_CACHE_SIZE = 2
-# A page whose text layer has fewer characters counts as scanned.
-MIN_TEXT_CHARS = 32
+# OCR detection. Counts are non-whitespace characters in a page's text layer.
+MIN_TEXT_CHARS = 32  # fewer: the page has no text layer
+SPARSE_TEXT_CHARS = 300  # fewer, and mostly image: a scan with stamped text
+SCAN_IMAGE_COVER = 0.8  # share of the page that images cover on a scan
 
 # Every served result is a self-contained file: inline styles, data: images.
 # This policy blocks scripts and every network load, as a second barrier
@@ -216,36 +219,67 @@ class ConvertOptions(BaseModel, frozen=True):
         )
 
 
+def _page_scan_reason(page: pdfium.PdfPage) -> str | None:
+    """Say why a page needs OCR, or return None when its text layer suffices."""
+    textpage = page.get_textpage()
+    try:
+        chars = sum(1 for c in textpage.get_text_range() if not c.isspace())
+    finally:
+        textpage.close()
+    if chars < MIN_TEXT_CHARS:
+        return "has no text layer"
+    if chars >= SPARSE_TEXT_CHARS:
+        return None
+    # A scan can carry a little real text: a Bates number, a header, a
+    # watermark. Such a page is mostly image, so OCR still has to read it.
+    width, height = page.get_size()
+    covered = 0.0
+    for obj in page.get_objects(filter=[pdfium_c.FPDF_PAGEOBJ_IMAGE]):
+        left, bottom, right, top = obj.get_bounds()
+        covered += max(0.0, min(right, width) - max(left, 0.0)) * max(
+            0.0, min(top, height) - max(bottom, 0.0)
+        )
+    cover = covered / (width * height) if width * height > 0 else 0.0
+    if cover >= SCAN_IMAGE_COVER:
+        return (
+            f"looks scanned: images cover {min(cover, 1.0):.0%} of it and its "
+            f"text layer has only {chars} characters"
+        )
+    return None
+
+
 def _detect_ocr(pdf_path: Path) -> tuple[OcrMode, str]:
-    """Choose OFF when every page has a text layer, else AUTO.
+    """Choose OFF when every page has a usable text layer, else AUTO.
 
     Docling's auto OCR also runs on born-digital pages: it OCRs every region
     that touches a vector shape, such as a table border (upstream issue
     docling-project/docling#4489). Skipping OCR when the text layer is complete
-    avoids that cost. The check stops at the first page without text.
+    avoids that cost. A wrong OFF loses text, a wrong AUTO only costs time, so
+    every doubt resolves to AUTO. The check stops at the first page that needs
+    OCR.
     """
     try:
         with pypdfium2_lock:
             pdf = pdfium.PdfDocument(pdf_path)
             try:
                 n_pages = len(pdf)
+                if n_pages == 0:
+                    return OcrMode.AUTO, "the PDF has no pages"
                 if n_pages > MAX_PAGES:
                     # Docling rejects the file with the page-limit message.
                     return OcrMode.AUTO, "page count is over the limit"
                 for index in range(n_pages):
                     page = pdf[index]
-                    textpage = page.get_textpage()
                     try:
-                        chars = textpage.count_chars()
+                        reason = _page_scan_reason(page)
                     finally:
-                        textpage.close()
                         page.close()
-                    if chars < MIN_TEXT_CHARS:
-                        return OcrMode.AUTO, f"page {index + 1} has no text layer"
+                    if reason is not None:
+                        return OcrMode.AUTO, f"page {index + 1} {reason}"
             finally:
                 pdf.close()
-    except pdfium.PdfiumError as exc:
-        # Let Docling report the broken file; OCR stays on to be safe.
+    except Exception as exc:  # a pre-check must never fail the job
+        _log.warning("text layer check failed for %s", pdf_path, exc_info=True)
         return OcrMode.AUTO, f"text layer check failed: {exc}"
     return OcrMode.OFF, f"all {n_pages} pages have a text layer"
 
