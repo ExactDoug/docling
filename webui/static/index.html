@@ -1,0 +1,367 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Docling · PDF to HTML</title>
+<style>
+  :root {
+    --bg: #f6f7f9; --panel: #ffffff; --text: #1d2330; --muted: #667085;
+    --line: #e3e6eb; --accent: #2f5bd3; --accent-soft: #e8eefc;
+    --ok: #1f8a4c; --warn: #b26a00; --err: #c0392b;
+    color-scheme: light dark;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #14161b; --panel: #1c1f26; --text: #e6e8ec; --muted: #9aa3b2;
+      --line: #2c313b; --accent: #7a9cff; --accent-soft: #23304f;
+    }
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    background: var(--bg); color: var(--text);
+    display: grid; grid-template-rows: auto 1fr;
+  }
+  header {
+    display: flex; align-items: center; gap: 12px;
+    padding: 10px 18px; border-bottom: 1px solid var(--line); background: var(--panel);
+  }
+  header h1 { font-size: 15px; margin: 0; font-weight: 600; }
+  header .sub { color: var(--muted); font-size: 13px; }
+  .pill {
+    margin-left: auto; font-size: 12px; padding: 3px 10px; border-radius: 999px;
+    background: var(--accent-soft); color: var(--accent);
+  }
+  .pill.ok { color: var(--ok); }
+  .pill.err { color: var(--err); }
+  main { display: grid; grid-template-columns: 340px 1fr; min-height: 0; }
+  aside {
+    border-right: 1px solid var(--line); background: var(--panel);
+    overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 16px;
+  }
+  .drop {
+    border: 2px dashed var(--line); border-radius: 10px; padding: 22px 14px;
+    text-align: center; cursor: pointer; transition: border-color .15s, background .15s;
+  }
+  .drop:hover, .drop.over { border-color: var(--accent); background: var(--accent-soft); }
+  .drop strong { display: block; margin-bottom: 4px; }
+  .drop .file { margin-top: 8px; font-weight: 600; word-break: break-all; }
+  .drop small { color: var(--muted); }
+  fieldset { border: 0; margin: 0; padding: 0; display: grid; gap: 8px; }
+  legend {
+    font-size: 11px; text-transform: uppercase; letter-spacing: .06em;
+    color: var(--muted); margin-bottom: 6px; padding: 0;
+  }
+  label.row { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 10px; }
+  label.row > select { width: 100%; min-width: 0; }
+  label.row > input { justify-self: end; }
+  label.check { display: flex; align-items: flex-start; gap: 8px; }
+  label.check input { margin-top: 3px; }
+  label.check:has(input:disabled) { opacity: .5; }
+  .hint { color: var(--muted); font-size: 12px; display: block; }
+  select, input[type=number] {
+    font: inherit; padding: 4px 6px; border: 1px solid var(--line); border-radius: 6px;
+    background: var(--bg); color: var(--text);
+  }
+  input[type=number] { width: 70px; }
+  button {
+    font: inherit; font-weight: 600; padding: 9px 14px; border-radius: 8px;
+    border: 0; background: var(--accent); color: #fff; cursor: pointer;
+  }
+  button:disabled { opacity: .5; cursor: not-allowed; }
+  .error-msg { color: var(--err); font-size: 13px; min-height: 1em; }
+  .jobs { display: grid; gap: 6px; }
+  .job {
+    border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; cursor: pointer;
+    display: grid; gap: 4px;
+  }
+  .job.sel { border-color: var(--accent); background: var(--accent-soft); }
+  .job .name { font-weight: 600; word-break: break-all; }
+  .job .meta { color: var(--muted); font-size: 12px; }
+  .job .state-done { color: var(--ok); }
+  .job .state-failed { color: var(--err); }
+  .bar { height: 4px; background: var(--line); border-radius: 2px; overflow: hidden; }
+  .bar > div { height: 100%; background: var(--accent); width: 0; transition: width .3s; }
+  .bar.indet > div { width: 30%; animation: slide 1.2s infinite ease-in-out; }
+  @keyframes slide { from { margin-left: -30%; } to { margin-left: 100%; } }
+  section.viewer { display: grid; grid-template-rows: auto 1fr; min-height: 0; }
+  .toolbar {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 10px;
+    padding: 8px 14px; border-bottom: 1px solid var(--line); background: var(--panel);
+    min-height: 44px;
+  }
+  .toolbar .title { font-weight: 600; word-break: break-all; }
+  .toolbar .meta { color: var(--muted); font-size: 12px; }
+  .toolbar .actions { margin-left: auto; display: flex; gap: 8px; }
+  .toolbar a {
+    font-size: 13px; text-decoration: none; color: var(--accent);
+    border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px;
+  }
+  .toolbar a:hover { background: var(--accent-soft); }
+  .stage { position: relative; min-height: 0; }
+  iframe { width: 100%; height: 100%; border: 0; background: #fff; display: block; }
+  .empty {
+    position: absolute; inset: 0; display: grid; place-items: center;
+    color: var(--muted); text-align: center; padding: 20px;
+  }
+  .warn { color: var(--warn); font-size: 12px; }
+  @media (max-width: 800px) {
+    main { grid-template-columns: 1fr; grid-template-rows: auto 70vh; }
+    aside { border-right: 0; border-bottom: 1px solid var(--line); }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>Docling · PDF to HTML</h1>
+  <span class="sub">layout-aware conversion with tables, figures and reading order</span>
+  <span id="health" class="pill">Connecting…</span>
+</header>
+<main>
+  <aside>
+    <form id="form">
+      <div id="drop" class="drop" tabindex="0" role="button" aria-label="Choose a PDF">
+        <strong>Drop a PDF here</strong>
+        <small>or click to choose a file</small>
+        <div id="fileName" class="file"></div>
+        <input id="file" name="file" type="file" accept="application/pdf,.pdf" hidden>
+      </div>
+    </form>
+
+    <fieldset form="form">
+      <legend>Output</legend>
+      <label class="row">View
+        <select name="output_style" form="form">
+          <option value="single_column">Document (reflowed HTML)</option>
+          <option value="split_page">Side by side with the PDF pages</option>
+        </select>
+      </label>
+      <label class="check"><input type="checkbox" name="show_layout" form="form">
+        <span>Draw layout boxes on the page images
+          <span class="hint">Only for the side-by-side view.</span></span>
+      </label>
+      <label class="check"><input type="checkbox" name="include_furniture" form="form">
+        <span>Keep page headers and footers</span>
+      </label>
+      <label class="row">Image resolution (scale)
+        <input type="number" name="images_scale" min="1" max="4" step="0.5" value="2" form="form">
+      </label>
+    </fieldset>
+
+    <fieldset>
+      <legend>Recognition</legend>
+      <label class="row">OCR
+        <select name="ocr" form="form">
+          <option value="auto">Auto (scanned areas only)</option>
+          <option value="off">Off (use the PDF text layer)</option>
+          <option value="full_page">Full page (scanned PDFs)</option>
+        </select>
+      </label>
+      <label class="row">Tables
+        <select name="table_mode" form="form">
+          <option value="accurate">Accurate</option>
+          <option value="fast">Fast</option>
+        </select>
+      </label>
+      <label class="check"><input type="checkbox" name="formula_enrichment" form="form">
+        <span>Formulas to MathML
+          <span class="hint">Extra model download. Slow on CPU.</span></span>
+      </label>
+      <label class="check"><input type="checkbox" name="code_enrichment" form="form">
+        <span>Code blocks
+          <span class="hint">Same model as formulas. Slow on CPU.</span></span>
+      </label>
+    </fieldset>
+
+    <button id="go" type="submit" form="form" disabled>Convert</button>
+    <div id="err" class="error-msg" role="alert"></div>
+
+    <fieldset>
+      <legend>Jobs</legend>
+      <div id="jobs" class="jobs"><span class="hint">No jobs yet.</span></div>
+    </fieldset>
+  </aside>
+
+  <section class="viewer">
+    <div class="toolbar" id="toolbar">
+      <span class="meta">Select or convert a PDF to see the HTML here.</span>
+    </div>
+    <div class="stage">
+      <iframe id="frame" title="Converted HTML" sandbox hidden></iframe>
+      <div id="empty" class="empty">No result selected.</div>
+    </div>
+  </section>
+</main>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const form = $("form"), fileInput = $("file"), drop = $("drop");
+let limits = { max_upload_mb: 200, max_pages: 500 };
+let ready = false, selectedId = null, shownId = null, pollTimer = null;
+let jobs = [];
+
+function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+function fmtBytes(n) {
+  if (n == null) return "";
+  return n > 1048576 ? (n / 1048576).toFixed(1) + " MB" : Math.max(1, Math.round(n / 1024)) + " KB";
+}
+function fmtSecs(s) {
+  s = Math.round(s);
+  return s >= 60 ? Math.floor(s / 60) + "m " + (s % 60) + "s" : s + "s";
+}
+function elapsed(j) {
+  if (!j.started_at) return null;
+  return (j.finished_at || Date.now() / 1000) - j.started_at;
+}
+
+// --- file choice ---
+function setFile(f) {
+  if (!f) return;
+  const dt = new DataTransfer(); dt.items.add(f); fileInput.files = dt.files;
+  $("fileName").textContent = f.name + " · " + fmtBytes(f.size);
+  updateButton();
+}
+drop.addEventListener("click", () => fileInput.click());
+drop.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); fileInput.click(); } });
+fileInput.addEventListener("change", () => setFile(fileInput.files[0]));
+["dragenter", "dragover"].forEach((t) => drop.addEventListener(t, (e) => { e.preventDefault(); drop.classList.add("over"); }));
+["dragleave", "drop"].forEach((t) => drop.addEventListener(t, (e) => { e.preventDefault(); drop.classList.remove("over"); }));
+drop.addEventListener("drop", (e) => setFile(e.dataTransfer.files[0]));
+function updateButton() { $("go").disabled = !fileInput.files.length; }
+const styleSel = form.ownerDocument.querySelector("select[name=output_style]");
+const layoutBox = form.ownerDocument.querySelector("input[name=show_layout]");
+function syncLayoutBox() { layoutBox.disabled = styleSel.value !== "split_page"; if (layoutBox.disabled) layoutBox.checked = false; }
+styleSel.addEventListener("change", syncLayoutBox);
+syncLayoutBox();
+
+// --- submit ---
+form.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  $("err").textContent = "";
+  const f = fileInput.files[0];
+  if (!f) return;
+  if (f.size > limits.max_upload_mb * 1048576) {
+    $("err").textContent = `The file is over ${limits.max_upload_mb} MB.`;
+    return;
+  }
+  const data = new FormData(form);
+  $("go").disabled = true;
+  try {
+    const r = await fetch("/api/jobs", { method: "POST", body: data });
+    const body = await r.json();
+    if (!r.ok) throw new Error(typeof body.detail === "string" ? body.detail : JSON.stringify(body.detail));
+    selectedId = body.id;
+    fileInput.value = ""; $("fileName").textContent = "";
+    await refresh();
+  } catch (err) {
+    $("err").textContent = "Upload failed: " + err.message;
+  } finally {
+    updateButton();
+  }
+});
+
+// --- jobs ---
+function jobStatusText(j) {
+  if (j.state === "queued") {
+    const ahead = (j.queue_position || 0) + (ready ? 0 : 1);
+    return ready ? (ahead ? `Queued, ${ahead} ahead` : "Queued") : "Queued (models are loading)";
+  }
+  if (j.state === "running") {
+    const t = fmtSecs(elapsed(j) || 0);
+    if (j.pages_total) return `Pages ${j.pages_done}/${j.pages_total} · ${j.phase || ""} · ${t}`;
+    return `${j.phase || "Starting"} · ${t}`;
+  }
+  if (j.state === "done") return `Done in ${fmtSecs(elapsed(j))} · ${j.pages_total ?? "?"} pages · ${fmtBytes(j.html_bytes)}`;
+  return "Failed";
+}
+
+function renderJobs() {
+  const box = $("jobs");
+  box.replaceChildren();
+  if (!jobs.length) { box.append(el("span", "hint", "No jobs yet.")); return; }
+  for (const j of jobs) {
+    const card = el("div", "job" + (j.id === selectedId ? " sel" : ""));
+    card.tabIndex = 0;
+    card.append(el("div", "name", j.filename));
+    card.append(el("div", "meta state-" + j.state, jobStatusText(j)));
+    if (j.state === "running" || j.state === "queued") {
+      const bar = el("div", "bar"), fill = el("div");
+      if (j.state === "running" && j.pages_total) fill.style.width = (100 * j.pages_done / j.pages_total) + "%";
+      else bar.classList.add("indet");
+      bar.append(fill); card.append(bar);
+    }
+    if (j.state === "failed" && j.error) card.append(el("div", "meta state-failed", j.error));
+    const pick = () => { selectedId = j.id; renderJobs(); renderViewer(); };
+    card.addEventListener("click", pick);
+    card.addEventListener("keydown", (e) => { if (e.key === "Enter") pick(); });
+    box.append(card);
+  }
+}
+
+function renderViewer() {
+  const j = jobs.find((x) => x.id === selectedId);
+  const bar = $("toolbar"), frame = $("frame"), empty = $("empty");
+  bar.replaceChildren();
+  if (!j) {
+    bar.append(el("span", "meta", "Select or convert a PDF to see the HTML here."));
+    frame.hidden = true; empty.hidden = false; empty.textContent = "No result selected."; shownId = null;
+    return;
+  }
+  bar.append(el("span", "title", j.filename));
+  bar.append(el("span", "meta", jobStatusText(j)));
+  if (j.warnings && j.warnings.length) bar.append(el("span", "warn", `${j.warnings.length} warning(s): ${j.warnings.join("; ")}`));
+  if (j.state === "done") {
+    const acts = el("span", "actions");
+    const link = (href, text, dl) => { const a = el("a", "", text); a.href = href; if (dl) a.download = ""; else { a.target = "_blank"; a.rel = "noopener"; } return a; };
+    acts.append(link(`/jobs/${j.id}/view`, "Open in new tab"));
+    acts.append(link(`/jobs/${j.id}/download/html`, "Download HTML", true));
+    acts.append(link(`/jobs/${j.id}/download/json`, "Download JSON", true));
+    bar.append(acts);
+    if (shownId !== j.id) { frame.src = `/jobs/${j.id}/view`; shownId = j.id; }
+    frame.hidden = false; empty.hidden = true;
+  } else {
+    frame.hidden = true; empty.hidden = false; shownId = null;
+    empty.textContent = j.state === "failed" ? ("Conversion failed. " + (j.error || "")) : "Converting… the result appears here when it is done.";
+  }
+}
+
+async function refresh() {
+  try {
+    const r = await fetch("/api/jobs");
+    if (r.ok) jobs = await r.json();
+  } catch (_) { /* server restarting; keep the last view */ }
+  if (selectedId && !jobs.some((j) => j.id === selectedId)) selectedId = null;
+  renderJobs(); renderViewer();
+  const active = !ready || jobs.some((j) => j.state === "queued" || j.state === "running");
+  clearTimeout(pollTimer);
+  pollTimer = setTimeout(tick, active ? 1000 : 5000);
+}
+
+async function checkHealth() {
+  const pill = $("health");
+  try {
+    const h = await (await fetch("/api/health")).json();
+    limits = h; ready = h.ready;
+    if (h.warmup_error) { pill.className = "pill err"; pill.textContent = "Model load failed: " + h.warmup_error; }
+    else if (h.ready) { pill.className = "pill ok"; pill.textContent = `Ready · ${h.threads} CPU threads · up to ${h.max_pages} pages`; }
+    else { pill.className = "pill"; pill.textContent = "Loading models (first run downloads them)…"; }
+  } catch (_) {
+    pill.className = "pill err"; pill.textContent = "Server unreachable";
+  }
+}
+
+async function tick() { await checkHealth(); await refresh(); }
+updateButton();
+tick();
+</script>
+</body>
+</html>
