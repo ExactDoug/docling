@@ -14,7 +14,7 @@ import pypdfium2 as pdfium
 import pypdfium2.raw as pdfium_c
 import pytest
 
-# 42 non-whitespace characters: more than MIN_TEXT_CHARS, fewer than
+# 46 non-whitespace characters: more than MIN_TEXT_CHARS, fewer than
 # SPARSE_TEXT_CHARS, like a Bates number plus a header line.
 STAMP = "ACME-000123 CONFIDENTIAL produced 2026-12-19 page 1"
 
